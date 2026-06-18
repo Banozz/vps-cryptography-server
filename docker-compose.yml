@@ -1,0 +1,95 @@
+# =============================================================================
+# docker-compose.yml — Mesin SERVER (Two-Machine Mode)
+# Setup: Windows OS + Docker Desktop
+#
+# Server mengelola semua sertifikat (generate + serve).
+# CA certificates (ca_*.crt) dikirim ke Mesin CLIENT setelah server-setup.
+#
+# Cara pakai:
+#   docker compose run --rm server-setup   <- generate semua sertifikat (SEKALI)
+#   docker compose up -d tls-server        <- jalankan TLS server
+#   docker compose logs -f tls-server      <- pantau log
+#   docker compose down                    <- hentikan server
+# =============================================================================
+
+name: thesis-tls-server
+
+services:
+  # -- Generate sertifikat (jalankan SEKALI sebelum tls-server) ----------------
+  server-setup:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: thesis-tls-server:latest
+    container_name: thesis-server-setup
+    network_mode: "none"
+    volumes:
+      - ./certs:/server/certs
+      - ./scripts:/server/scripts:ro
+      - ./config/openssl-oqs.cnf:/etc/ssl/openssl-oqs.cnf:ro
+    environment:
+      - OPENSSL_CONF=/etc/ssl/openssl-oqs.cnf
+      - CERTS_DIR=/server/certs
+    command: bash /server/scripts/gen_certs.sh
+    restart: "no"
+
+  # -- TLS Server (3 skenario dalam 1 container) --------------------------------
+  tls-server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: thesis-tls-server:latest
+    container_name: tls-server
+    ports:
+      - "4433:4433"
+      - "4434:4434"
+      - "4435:4435"
+    cap_add:
+      - NET_BIND_SERVICE
+    volumes:
+      - ./certs:/server/certs:ro
+      - ./scripts:/server/scripts:ro
+      - ./config/openssl-oqs.cnf:/etc/ssl/openssl-oqs.cnf:ro
+      - ./logs:/server/logs
+    environment:
+      - OPENSSL_CONF=/etc/ssl/openssl-oqs.cnf
+      - CERTS_DIR=/server/certs
+      - PAYLOAD_SIZE_KB=${PAYLOAD_SIZE_KB:-10}
+    command: bash /server/scripts/start_servers.sh
+    restart: unless-stopped
+    healthcheck:
+      test: >
+        bash -c '
+          for PORT in 4433 4434 4435; do
+            socat -u /dev/null TCP:localhost:$$PORT,connect-timeout=2 2>/dev/null || exit 1
+          done
+        '
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  # -- Shell interaktif untuk debugging -----------------------------------------
+  server-shell:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: thesis-tls-server:latest
+    container_name: thesis-server-shell
+    volumes:
+      - ./certs:/server/certs
+      - ./scripts:/server/scripts
+      - ./config/openssl-oqs.cnf:/etc/ssl/openssl-oqs.cnf:ro
+      - ./logs:/server/logs
+    environment:
+      - OPENSSL_CONF=/etc/ssl/openssl-oqs.cnf
+      - CERTS_DIR=/server/certs
+    stdin_open: true
+    tty: true
+    command: bash
+    restart: "no"
